@@ -35,7 +35,7 @@ if [ "${SDL_SHA}" != "${SDL_FOUND_SHA}" ]; then
    rm -rf "${WORK}/SDL"
    mkdir "${WORK}/SDL"
 
-   curl -sL "https://github.com/libsdl-org/SDL/archive/${SDL_SHA}.tar.gz" -o "${WORK}/SDL/SDL.tar.gz"
+   curl -sfL "https://github.com/libsdl-org/SDL/archive/${SDL_SHA}.tar.gz" -o "${WORK}/SDL/SDL.tar.gz"
    (cd "${WORK}/SDL" && tar xzf SDL.tar.gz && mv "SDL-${SDL_SHA}" src)
 
    cmake -S "${WORK}/SDL/src" \
@@ -73,7 +73,7 @@ else
       rm -rf "${WORK}/vpinball"
       mkdir "${WORK}/vpinball"
 
-      curl -sL "https://github.com/vpinball/vpinball/archive/${VPINBALL_SHA}.tar.gz" -o "${WORK}/vpinball/vpinball.tar.gz"
+      curl -sfL "https://github.com/vpinball/vpinball/archive/${VPINBALL_SHA}.tar.gz" -o "${WORK}/vpinball/vpinball.tar.gz"
       (cd "${WORK}/vpinball" && tar xzf vpinball.tar.gz \
          "vpinball-${VPINBALL_SHA}/plugins/plugins" \
          "vpinball-${VPINBALL_SHA}/plugins/nixie" \

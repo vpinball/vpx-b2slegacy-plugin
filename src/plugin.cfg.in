@@ -1,0 +1,13 @@
+[configuration]
+id = "B2SLegacy"
+name = "B2SLegacy"
+description = "Renders .directb2s backglasses as the B2S Backglass Server does"
+author = "VPX dev team, adapted from the B2S Backglass Server"
+version = "@PROJECT_VERSION@"
+link = "https://github.com/vpinball/vpx-b2slegacy-plugin"
+
+[libraries]
+macos.arm64 = "plugin-b2slegacy.dylib"
+linux.x64 = "plugin-b2slegacy.so"
+linux.aarch64 = "plugin-b2slegacy.so"
+windows.x64 = "plugin-b2slegacy64.dll"

@@ -16,30 +16,58 @@ echo "  PINMAME_SHA: ${PINMAME_SHA}"
 echo "  SDL_SHA: ${SDL_SHA}"
 echo ""
 
+if [[ "$(uname)" == "Darwin" ]]; then
+   NUM_PROCS=$(sysctl -n hw.ncpu)
+else
+   NUM_PROCS=$(nproc)
+fi
+
+if [ -z "${ANDROID_NDK_ROOT}" ]; then
+   echo "ANDROID_NDK_ROOT is not set"
+   exit 1
+fi
+
+RUNTIME_LIBS="third-party/runtime-libs/android-arm64-v8a"
 WORK="external/android-arm64-v8a"
 
-mkdir -p "${WORK}"
+mkdir -p "${RUNTIME_LIBS}" "${WORK}"
 
 #
-# stage SDL3 headers (the application links SDL3 itself)
+# build SDL3
+#
+# Only linked against: VPX packages the same libSDL3.so with its application.
 #
 
 SDL_FOUND_SHA="$([ -f ${WORK}/SDL/cache.txt ] && cat ${WORK}/SDL/cache.txt || echo "")"
 
 if [ "${SDL_SHA}" != "${SDL_FOUND_SHA}" ]; then
-   echo "Downloading SDL3. Expected: ${SDL_SHA}, Found: ${SDL_FOUND_SHA}"
+   echo "Building SDL3. Expected: ${SDL_SHA}, Found: ${SDL_FOUND_SHA}"
 
    rm -rf "${WORK}/SDL"
    mkdir "${WORK}/SDL"
 
-   curl -sL "https://github.com/libsdl-org/SDL/archive/${SDL_SHA}.tar.gz" -o "${WORK}/SDL/SDL.tar.gz"
-   (cd "${WORK}/SDL" && tar xzf SDL.tar.gz "SDL-${SDL_SHA}/include" && mv "SDL-${SDL_SHA}" src && rm SDL.tar.gz)
+   curl -sfL "https://github.com/libsdl-org/SDL/archive/${SDL_SHA}.tar.gz" -o "${WORK}/SDL/SDL.tar.gz"
+   (cd "${WORK}/SDL" && tar xzf SDL.tar.gz && mv "SDL-${SDL_SHA}" src)
+
+   cmake -S "${WORK}/SDL/src" \
+      -B "${WORK}/SDL/build" \
+      -DSDL_SHARED=ON \
+      -DSDL_STATIC=OFF \
+      -DSDL_TEST_LIBRARY=OFF \
+      -DCMAKE_SYSTEM_NAME=Android \
+      -DCMAKE_SYSTEM_VERSION=30 \
+      -DCMAKE_ANDROID_ARCH_ABI=arm64-v8a \
+      -DCMAKE_ANDROID_NDK="${ANDROID_NDK_ROOT}" \
+      -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
+   cmake --build "${WORK}/SDL/build" -- -j${NUM_PROCS}
 
    echo "${SDL_SHA}" > "${WORK}/SDL/cache.txt"
 fi
 
-rm -rf third-party/include/SDL3
+rm -rf third-party/include/SDL3 "${RUNTIME_LIBS}"/libSDL3*
 cp -r "${WORK}/SDL/src/include/SDL3" third-party/include/
+cp "${WORK}/SDL/build/libSDL3.so" "${RUNTIME_LIBS}/"
+cp "${WORK}/SDL/src/LICENSE.txt" "${RUNTIME_LIBS}/SDL3-LICENSE.txt"
 
 #
 # stage VPX plugin SDK and shared plugin sources
@@ -59,7 +87,7 @@ else
       rm -rf "${WORK}/vpinball"
       mkdir "${WORK}/vpinball"
 
-      curl -sL "https://github.com/vpinball/vpinball/archive/${VPINBALL_SHA}.tar.gz" -o "${WORK}/vpinball/vpinball.tar.gz"
+      curl -sfL "https://github.com/vpinball/vpinball/archive/${VPINBALL_SHA}.tar.gz" -o "${WORK}/vpinball/vpinball.tar.gz"
       (cd "${WORK}/vpinball" && tar xzf vpinball.tar.gz \
          "vpinball-${VPINBALL_SHA}/plugins/plugins" \
          "vpinball-${VPINBALL_SHA}/plugins/nixie" \
@@ -104,4 +132,4 @@ rm -rf third-party/include/pinmame
 mkdir -p third-party/include/pinmame
 cp "${WORK}/pinmame/PinMAMEPlugin.h" third-party/include/pinmame/
 
-echo "staged third-party/include"
+echo "staged ${RUNTIME_LIBS}"

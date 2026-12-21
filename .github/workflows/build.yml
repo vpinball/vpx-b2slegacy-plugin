@@ -3,10 +3,15 @@ name: build
 on:
   push:
     branches: [ master ]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -14,25 +19,27 @@ defaults:
 
 jobs:
   build:
-    name: ${{ matrix.platform }}
+    name: b2slegacy-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.config }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x64,           os: ubuntu-24.04,     cmake_platform: "" }
-          - { platform: linux-aarch64,       os: ubuntu-24.04-arm, cmake_platform: "" }
-          - { platform: windows-x64,         os: windows-2025-vs2026, cmake_platform: "" }
-          - { platform: windows-x86,         os: windows-2025-vs2026, cmake_platform: "" }
-          - { platform: windows-mingw-x64,   os: windows-latest,   cmake_platform: "" }
-          - { platform: macos-arm64,         os: macos-15,         cmake_platform: "" }
-          - { platform: ios-arm64,           os: macos-26,         cmake_platform: ios }
-          - { platform: ios-simulator-arm64, os: macos-26,         cmake_platform: ios-simulator }
-          - { platform: android-arm64-v8a,   os: ubuntu-24.04,     cmake_platform: android }
-
+          - { os: windows-2025-vs2026, platform: windows, arch: x64, config: Release }
+          - { os: macos-15, platform: macos, arch: arm64, config: Release }
+          - { os: macos-26, platform: ios, arch: arm64, config: Release }
+          - { os: macos-26, platform: ios-simulator, arch: arm64, config: Release }
+          - { os: ubuntu-24.04, platform: linux, arch: x64, config: Release }
+          - { os: ubuntu-24.04-arm, platform: linux, arch: aarch64, config: Release }
+          - { os: ubuntu-24.04, platform: android, arch: arm64-v8a, config: Release }
+    env:
+      ANDROID_NDK_ROOT: /usr/local/lib/android/sdk/ndk/29.0.14206865
+      ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
-      - if: startsWith(matrix.platform, 'linux')
+      - uses: actions/checkout@v7
+      - if: matrix.platform == 'linux'
+        name: Install Linux packages
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
@@ -40,105 +47,120 @@ jobs:
             libdrm-dev libgbm-dev libegl-dev libgl1-mesa-dev libwayland-dev libwayland-egl-backend-dev \
             libudev-dev libx11-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libxrandr-dev libasound2-dev libpipewire-0.3-dev
-
-      - if: startsWith(matrix.platform, 'macos') || startsWith(matrix.platform, 'ios')
-        run: brew install cmake
-
-      - if: matrix.platform == 'windows-x64' || matrix.platform == 'windows-x86'
-        uses: microsoft/setup-msbuild@v3
-
-      - if: startsWith(matrix.platform, 'windows-mingw')
-        uses: actions/cache@v6
-        with:
-          path: C:\msys64\var\cache\pacman\pkg
-          key: pacman-${{ matrix.platform }}-${{ hashFiles('.github/workflows/build.yml') }}
-          restore-keys: |
-            pacman-${{ matrix.platform }}-
-
-      - if: startsWith(matrix.platform, 'windows-mingw')
+      - if: matrix.platform == 'android'
+        name: Install Android NDK
         run: |
-          /c/msys64/usr/bin/bash.exe -l -c "pacman -S --noconfirm --needed \
-            git curl tar \
-            mingw-w64-ucrt-x86_64-gcc \
-            mingw-w64-ucrt-x86_64-cmake \
-            mingw-w64-ucrt-x86_64-make"
-
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
+          if [ ! -d "${ANDROID_NDK_ROOT}" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865"
+          fi
       - name: Version
         run: |
           VERSION_MAJOR=$(grep -Eo "B2SLEGACY_PLUGIN_VERSION_MAJOR\s+[0-9]+" src/B2SLegacyVersion.h | grep -Eo "[0-9]+$")
           VERSION_MINOR=$(grep -Eo "B2SLEGACY_PLUGIN_VERSION_MINOR\s+[0-9]+" src/B2SLegacyVersion.h | grep -Eo "[0-9]+$")
           VERSION_PATCH=$(grep -Eo "B2SLEGACY_PLUGIN_VERSION_PATCH\s+[0-9]+" src/B2SLegacyVersion.h | grep -Eo "[0-9]+$")
-          REVISION=$(git rev-list --count HEAD)
+          VERSION="${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}"
           SHA_SHORT=$(git rev-parse --short "${GITHUB_SHA}")
-          echo "ARTIFACT_NAME=b2slegacy-vpx-plugin-${{ matrix.platform }}-${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}-${REVISION}-${SHA_SHORT}" >> $GITHUB_ENV
-          perl -i -pe"s/9999/${REVISION}/g" src/B2SLegacyVersion.h
-          perl -i -pe"s/unknown/${SHA_SHORT}/g" src/B2SLegacyVersion.h
-
-      - name: Cache staged dependencies
+          echo "ARTIFACT_NAME=vpx-b2slegacy-plugin-${VERSION}-${SHA_SHORT}-${{ matrix.platform }}-${{ matrix.arch }}" >> $GITHUB_ENV
+      - name: Cache external
         uses: actions/cache@v6
         with:
           path: external
-          key: external-${{ matrix.platform }}-${{ hashFiles('platforms/config.sh', format('platforms/{0}/external.sh', matrix.platform)) }}
-          restore-keys: |
-            external-${{ matrix.platform }}-
-
-      - name: Stage dependencies
+          key: ${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.config }}-external-${{ hashFiles('platforms/config.sh', format('platforms/{0}-{1}/external.sh', matrix.platform, matrix.arch)) }}
+      - name: Build external
         run: |
-          if [[ "${{ matrix.platform }}" == windows-mingw-* ]]; then
-            CURRENT_DIR="$(pwd)"
-            MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -l -c "
-              cd \"${CURRENT_DIR}\" &&
-              platforms/${{ matrix.platform }}/external.sh
-            "
-          else
-            platforms/${{ matrix.platform }}/external.sh
-          fi
-
-      - name: Build plugin
+          BUILD_TYPE=${{ matrix.config }} ./platforms/${{ matrix.platform }}-${{ matrix.arch }}/external.sh
+      - name: Build
         run: |
-          if [[ "${{ matrix.platform }}" == windows-mingw-* ]]; then
-            CURRENT_DIR="$(pwd)"
-            MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -l -c "
-              cd \"${CURRENT_DIR}\" &&
-              cmake -DCMAKE_BUILD_TYPE=Release -B build &&
-              cmake --build build -- -j\$(nproc)
-            "
-          elif [[ "${{ matrix.platform }}" == windows-x64 ]]; then
-            cmake -G "Visual Studio 18 2026" -A x64 -B build
-            cmake --build build --config Release --parallel
-          elif [[ "${{ matrix.platform }}" == windows-x86 ]]; then
-            cmake -G "Visual Studio 18 2026" -A Win32 -B build
-            cmake --build build --config Release --parallel
-          elif [[ "${{ matrix.platform }}" == macos-* || "${{ matrix.platform }}" == ios-* ]]; then
-            cmake -DPLATFORM=${{ matrix.cmake_platform }} -DCMAKE_BUILD_TYPE=Release -B build
-            cmake --build build -- -j$(sysctl -n hw.ncpu)
+          CMAKE_ARGS="-DPLATFORM=${{ matrix.platform }} -DARCH=${{ matrix.arch }}"
+          if [[ "${{ matrix.platform }}" == "windows" ]]; then
+            cmake ${CMAKE_ARGS} -G "Visual Studio 18 2026" -A x64 -B build/${{ matrix.config }}
+            cmake --build build/${{ matrix.config }} --config ${{ matrix.config }} --parallel
+          elif [[ "${{ matrix.platform }}" == "macos" || "${{ matrix.platform }}" == ios* ]]; then
+            cmake ${CMAKE_ARGS} -DCMAKE_BUILD_TYPE=${{ matrix.config }} -B build/${{ matrix.config }}
+            cmake --build build/${{ matrix.config }} -- -j$(sysctl -n hw.ncpu)
+          elif [[ "${{ matrix.platform }}" == "android" ]]; then
+            cmake ${CMAKE_ARGS} -DCMAKE_ANDROID_NDK=${ANDROID_NDK_ROOT} -DCMAKE_BUILD_TYPE=${{ matrix.config }} -B build/${{ matrix.config }}
+            cmake --build build/${{ matrix.config }} -- -j$(nproc)
           else
-            cmake -DPLATFORM=${{ matrix.cmake_platform }} -DCMAKE_BUILD_TYPE=Release -B build
-            cmake --build build -- -j$(nproc)
+            cmake ${CMAKE_ARGS} -DCMAKE_BUILD_TYPE=${{ matrix.config }} -B build/${{ matrix.config }}
+            cmake --build build/${{ matrix.config }} -- -j$(nproc)
           fi
-
+      - if: matrix.platform == 'macos' && vars.MACOS_CODESIGN == '1' && github.event_name != 'pull_request'
+        name: Code signing and notarization
+        working-directory: build/${{ matrix.config }}
+        run: |
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+          echo "${{ secrets.MACOS_CODESIGN_P12 }}" | base64 --decode > $RUNNER_TEMP/certificate.p12
+          security create-keychain -p "${{ secrets.MACOS_CODESIGN_P12_PASSWORD }}" $KEYCHAIN_PATH
+          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
+          security unlock-keychain -p "${{ secrets.MACOS_CODESIGN_P12_PASSWORD }}" $KEYCHAIN_PATH
+          security import $RUNNER_TEMP/certificate.p12 -P "${{ secrets.MACOS_CODESIGN_P12_PASSWORD }}" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security list-keychain -d user -s $KEYCHAIN_PATH
+          codesign --verbose --timestamp --options runtime --force \
+            --sign "${{ secrets.MACOS_CODESIGN_DEVELOPER_ID }}" \
+            b2slegacy/libSDL3.0.dylib b2slegacy/plugin-b2slegacy.dylib
+          ditto -c -k --keepParent b2slegacy b2slegacy-notarize.zip
+          xcrun notarytool submit b2slegacy-notarize.zip \
+            --wait \
+            --apple-id "${{ secrets.MACOS_CODESIGN_APPLE_ID }}" \
+            --password "${{ secrets.MACOS_CODESIGN_PASSWORD }}" \
+            --team-id "${{ secrets.MACOS_CODESIGN_TEAM_ID }}"
+          rm b2slegacy-notarize.zip
       - name: Package
-        working-directory: build
+        working-directory: build/${{ matrix.config }}
         run: |
-          rm -rf stage
-          mkdir stage
-          cp -R b2slegacy stage/b2slegacy
-
-          if [[ "${{ matrix.platform }}" == windows-* ]]; then
-            cd stage && 7z a -r ../${ARTIFACT_NAME}.zip .
+          if [[ "${{ matrix.platform }}" == "windows" ]]; then
+            7z a ${ARTIFACT_NAME}.zip b2slegacy
           else
-            tar czf ${ARTIFACT_NAME}.tar.gz -C stage .
+            tar czf ${ARTIFACT_NAME}.tar.gz b2slegacy
           fi
-
-      - name: Upload ${{ matrix.platform }}
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
-          path: build/${{ env.ARTIFACT_NAME }}.*
+          path: build/${{ matrix.config }}/${{ env.ARTIFACT_NAME }}.*
           if-no-files-found: error
           archive: false
-          retention-days: 30
+
+  release:
+    name: Publish release
+    if: github.event_name == 'push' && github.repository == 'vpinball/vpx-b2slegacy-plugin'
+    runs-on: ubuntu-24.04
+    needs: [ build ]
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: vpx-b2slegacy-plugin-*
+          skip-decompress: true
+      - name: Stage release assets
+        run: |
+          mkdir release
+          find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" \) -exec cp {} release/ \;
+          ls -l release
+      - name: Publish release
+        run: |
+          if [[ "$(gh api "repos/${{ github.repository }}/commits/master" --jq .sha)" != "${GITHUB_SHA}" ]]; then
+            echo "master has moved past ${GITHUB_SHA::7}, not publishing this build"
+            exit 0
+          fi
+          RELEASE_TAG=latest
+          TITLE="Latest build ${GITHUB_SHA::7}"
+          cat > notes.md <<NOTES
+          Rolling build of \`master\`, replaced on every successful push.
+          NOTES
+          # The tag outlives its release when that release is turned into a version (its tag renamed), so it is moved either way
+          gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/${RELEASE_TAG}" -f sha="${GITHUB_SHA}" -F force=true \
+            || gh api "repos/${{ github.repository }}/git/refs" -f ref="refs/tags/${RELEASE_TAG}" -f sha="${GITHUB_SHA}"
+          if gh release view "${RELEASE_TAG}" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release view "${RELEASE_TAG}" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' | while read -r ASSET; do
+              gh release delete-asset "${RELEASE_TAG}" "${ASSET}" --yes --repo "${{ github.repository }}"
+            done
+            gh release upload "${RELEASE_TAG}" release/* --repo "${{ github.repository }}"
+            gh release edit "${RELEASE_TAG}" --title "${TITLE}" --notes-file notes.md --prerelease --repo "${{ github.repository }}"
+          else
+            gh release create "${RELEASE_TAG}" release/* --verify-tag --title "${TITLE}" --notes-file notes.md --prerelease --repo "${{ github.repository }}"
+          fi

@@ -278,7 +278,7 @@ MSGPI_EXPORT void MSGPIAPI B2SLegacyPluginLoad(const uint32_t sessionId, const M
    scriptApi->SubmitTypeLibrary(endpointId);
    scriptApi->SetCOMObjectOverride("B2S.Server", B2SLegacy_Server_SCD);
 
-   LOGI(std::format("B2SLegacy plugin v{}.{} ({}) loaded", B2SLEGACY_PLUGIN_VERSION, B2SLEGACY_PLUGIN_REVISION, B2SLEGACY_PLUGIN_SHA));
+   LOGI("B2SLegacy plugin v" B2SLEGACY_PLUGIN_VERSION " (" B2SLEGACY_PLUGIN_SHA ") loaded"s);
 }
 
 MSGPI_EXPORT void MSGPIAPI B2SLegacyPluginUnload()

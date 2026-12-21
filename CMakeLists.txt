@@ -1,8 +1,17 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.26)
 
-set(PLATFORM "" CACHE STRING "ios, ios-simulator or android to build the static library linked into libvpinball; empty for the host")
+set(PLATFORM "" CACHE STRING "Target platform: macos, linux, windows, ios, ios-simulator or android")
+set(ARCH "" CACHE STRING "Target architecture: arm64, x64, aarch64 or arm64-v8a")
+if(NOT PLATFORM OR NOT ARCH)
+	message(FATAL_ERROR "Configure with -DPLATFORM=<macos|linux|windows|ios|ios-simulator|android> -DARCH=<arm64|x64|aarch64|arm64-v8a>")
+endif()
 
-if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
+set(B2SLEGACY_MOBILE OFF)
+if(PLATFORM STREQUAL "macos")
+	set(CMAKE_OSX_ARCHITECTURES arm64)
+	set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0)
+elseif(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
+	set(B2SLEGACY_MOBILE ON)
 	set(CMAKE_SYSTEM_NAME iOS)
 	if(PLATFORM STREQUAL "ios-simulator")
 		set(CMAKE_OSX_SYSROOT iphonesimulator)
@@ -10,15 +19,13 @@ if(PLATFORM STREQUAL "ios" OR PLATFORM STREQUAL "ios-simulator")
 	set(CMAKE_OSX_DEPLOYMENT_TARGET 18.0)
 	set(CMAKE_OSX_ARCHITECTURES arm64)
 elseif(PLATFORM STREQUAL "android")
+	set(B2SLEGACY_MOBILE ON)
 	set(CMAKE_SYSTEM_NAME Android)
-	set(CMAKE_SYSTEM_VERSION 33)
+	set(CMAKE_SYSTEM_VERSION 30)
 	set(CMAKE_ANDROID_ARCH_ABI arm64-v8a)
-elseif(NOT PLATFORM STREQUAL "")
-	message(FATAL_ERROR "Unsupported PLATFORM=${PLATFORM}; use ios, ios-simulator, android or leave it empty")
-else()
-	set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "")
-	set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "")
+	set(CMAKE_ANDROID_STL_TYPE c++_static)
 endif()
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 file(READ src/B2SLegacyVersion.h version)
 string(REGEX MATCH "B2SLEGACY_PLUGIN_VERSION_MAJOR[ ]+([0-9]+)" _tmp ${version})
@@ -28,66 +35,44 @@ set(VERSION_MINOR "${CMAKE_MATCH_1}")
 string(REGEX MATCH "B2SLEGACY_PLUGIN_VERSION_PATCH[ ]+([0-9]+)" _tmp ${version})
 set(VERSION_PATCH "${CMAKE_MATCH_1}")
 
-project(b2slegacy_vpx_plugin VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}" LANGUAGES C CXX)
+project(vpx_b2slegacy_plugin VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}" LANGUAGES C CXX)
 
-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third-party/include/plugins/VPXPlugin.h")
-	message(FATAL_ERROR
-		"Staged VPX plugin SDK not found under third-party/include/plugins; "
-		"run platforms/<platform>/external.sh first")
+find_package(Git QUIET)
+set(B2SLEGACY_PLUGIN_SHA "unknown")
+if(GIT_FOUND)
+	execute_process(COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --exclude=* --abbrev=7
+		WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" OUTPUT_VARIABLE GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE GIT_RESULT)
+	if(GIT_RESULT EQUAL 0)
+		set(B2SLEGACY_PLUGIN_SHA "${GIT_SHA}")
+	endif()
+endif()
+message(STATUS "B2SLegacy plugin ${PROJECT_VERSION} (${B2SLEGACY_PLUGIN_SHA})")
+
+set(THIRD_PARTY_INCLUDE "${CMAKE_SOURCE_DIR}/third-party/include")
+set(RUNTIME_DIR "${CMAKE_SOURCE_DIR}/third-party/runtime-libs/${PLATFORM}-${ARCH}")
+set(STAGE_DIR "${CMAKE_BINARY_DIR}/b2slegacy")
+
+if(PLATFORM STREQUAL "macos")
+	set(SDL_LIBRARY "${RUNTIME_DIR}/libSDL3.0.dylib")
+	set(SDL_RUNTIME "${SDL_LIBRARY}")
+elseif(PLATFORM STREQUAL "linux")
+	set(SDL_LIBRARY "${RUNTIME_DIR}/libSDL3.so.0")
+	set(SDL_RUNTIME "${SDL_LIBRARY}")
+elseif(PLATFORM STREQUAL "windows")
+	set(SDL_LIBRARY "${RUNTIME_DIR}/SDL364.lib")
+	set(SDL_RUNTIME "${RUNTIME_DIR}/SDL364.dll")
+elseif(PLATFORM STREQUAL "android")
+	set(SDL_LIBRARY "${RUNTIME_DIR}/libSDL3.so")
+else()
+	set(SDL_LIBRARY "${RUNTIME_DIR}/libSDL3.a")
+endif()
+
+if(NOT EXISTS "${THIRD_PARTY_INCLUDE}/plugins/VPXPlugin.h" OR NOT EXISTS "${THIRD_PARTY_INCLUDE}/SDL3/SDL.h" OR NOT EXISTS "${SDL_LIBRARY}")
+	message(FATAL_ERROR "External dependencies not found, run platforms/${PLATFORM}-${ARCH}/external.sh first")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-if(PLATFORM STREQUAL "")
-	option(BUILD_STATIC "Build a static library to link into the application instead of a loadable plugin" OFF)
-else()
-	set(BUILD_STATIC ON)
-endif()
-
-if(PLATFORM STREQUAL "ios")
-	set(B2SLEGACY_PLATFORM "ios-arm64")
-elseif(PLATFORM STREQUAL "ios-simulator")
-	set(B2SLEGACY_PLATFORM "ios-simulator-arm64")
-elseif(PLATFORM STREQUAL "android")
-	set(B2SLEGACY_PLATFORM "android-arm64-v8a")
-elseif(APPLE)
-	set(B2SLEGACY_PLATFORM "macos-arm64")
-	set(B2SLEGACY_SDL_MODULE "libSDL3.0.dylib")
-elseif(MINGW)
-	set(B2SLEGACY_PLATFORM "windows-mingw-x64")
-	set(B2SLEGACY_SDL_MODULE "SDL364.dll")
-elseif(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-	set(B2SLEGACY_PLATFORM "windows-x64")
-	set(B2SLEGACY_SDL_MODULE "SDL364.dll")
-elseif(WIN32)
-	set(B2SLEGACY_PLATFORM "windows-x86")
-	set(B2SLEGACY_SDL_MODULE "SDL3.dll")
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-	set(B2SLEGACY_PLATFORM "linux-aarch64")
-	set(B2SLEGACY_SDL_MODULE "libSDL3.so.0")
-else()
-	set(B2SLEGACY_PLATFORM "linux-x64")
-	set(B2SLEGACY_SDL_MODULE "libSDL3.so.0")
-endif()
-set(B2SLEGACY_RUNTIME_LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third-party/runtime-libs/${B2SLEGACY_PLATFORM}")
-
-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third-party/include/SDL3/SDL.h")
-	message(FATAL_ERROR "SDL3 headers not found; run platforms/${B2SLEGACY_PLATFORM}/external.sh first")
-endif()
-
-if(NOT BUILD_STATIC)
-	find_library(B2SLEGACY_SDL_LIB
-		NAMES SDL364 SDL3
-		PATHS "${B2SLEGACY_RUNTIME_LIBS_DIR}"
-		NO_DEFAULT_PATH
-		NO_CMAKE_FIND_ROOT_PATH)
-	if(NOT B2SLEGACY_SDL_LIB)
-		message(FATAL_ERROR "SDL3 not found; run platforms/${B2SLEGACY_PLATFORM}/external.sh first")
-	endif()
-endif()
-
-set(THIRD_PARTY_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/third-party/include")
 
 set(B2SLEGACY_SOURCES
 	src/B2SLegacyPlugin.cpp
@@ -141,52 +126,43 @@ set(B2SLEGACY_SOURCES
 	"${THIRD_PARTY_INCLUDE}/plugins/ResURIResolver.cpp"
 	"${THIRD_PARTY_INCLUDE}/tinyxml2/tinyxml2.cpp")
 
-if(BUILD_STATIC)
-	add_library(B2SLegacyPlugin STATIC ${B2SLEGACY_SOURCES})
+if(B2SLEGACY_MOBILE)
+	# One library, which VPX's library links and its application packages: libB2SLegacyPlugin.so on Android,
+	# B2SLegacyPlugin.framework on iOS. It exports the plugin's two entry points and nothing else, because VPX's own B2S and
+	# PUP plugins have code of the same names.
+	add_library(B2SLegacyPlugin SHARED ${B2SLEGACY_SOURCES})
+	set_target_properties(B2SLegacyPlugin PROPERTIES
+		C_VISIBILITY_PRESET hidden
+		CXX_VISIBILITY_PRESET hidden
+		VISIBILITY_INLINES_HIDDEN ON)
+	if(ANDROID)
+		file(WRITE "${CMAKE_BINARY_DIR}/exports.txt" "{ global: B2SLegacyPluginLoad; B2SLegacyPluginUnload; local: *; };\n")
+		target_link_options(B2SLegacyPlugin PRIVATE "-Wl,--version-script=${CMAKE_BINARY_DIR}/exports.txt" -Wl,--gc-sections -Wl,--no-undefined -s)
+	else()
+		file(WRITE "${CMAKE_BINARY_DIR}/exports.txt" "_B2SLegacyPluginLoad\n_B2SLegacyPluginUnload\n")
+		target_link_libraries(B2SLegacyPlugin PRIVATE "-framework Foundation" "-framework UIKit" "-framework CoreFoundation")
+		target_link_options(B2SLegacyPlugin PRIVATE "-Wl,-exported_symbols_list,${CMAKE_BINARY_DIR}/exports.txt" -Wl,-dead_strip)
+		set_target_properties(B2SLegacyPlugin PROPERTIES
+			FRAMEWORK TRUE
+			MACOSX_FRAMEWORK_IDENTIFIER "org.vpinball.b2slegacyplugin"
+			MACOSX_FRAMEWORK_BUNDLE_VERSION "${PROJECT_VERSION}"
+			MACOSX_FRAMEWORK_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+			XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
+	endif()
 else()
 	add_library(B2SLegacyPlugin MODULE ${B2SLEGACY_SOURCES})
+	set_target_properties(B2SLegacyPlugin PROPERTIES PREFIX "" OUTPUT_NAME "plugin-b2slegacy" SKIP_BUILD_RPATH ON)
+	if(WIN32)
+		set_target_properties(B2SLegacyPlugin PROPERTIES OUTPUT_NAME "plugin-b2slegacy64")
+	endif()
 endif()
 
-target_include_directories(B2SLegacyPlugin PRIVATE
-	"${CMAKE_CURRENT_SOURCE_DIR}/src"
-	"${THIRD_PARTY_INCLUDE}")
-if(NOT WIN32)
-	target_compile_definitions(B2SLegacyPlugin PRIVATE
-		"__forceinline=__attribute__((always_inline)) inline")
-endif()
-
-set(STAGE_DIR "${CMAKE_BINARY_DIR}/b2slegacy")
-
-if(BUILD_STATIC)
-	set_target_properties(B2SLegacyPlugin PROPERTIES
-		OUTPUT_NAME "plugin-b2slegacy"
-		POSITION_INDEPENDENT_CODE ON)
-
-	add_custom_command(TARGET B2SLegacyPlugin POST_BUILD
-		COMMAND "${CMAKE_COMMAND}" -E rm -rf "${STAGE_DIR}"
-		COMMAND "${CMAKE_COMMAND}" -E make_directory "${STAGE_DIR}/licenses"
-		COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:B2SLegacyPlugin>" "${STAGE_DIR}/"
-		COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${STAGE_DIR}/licenses/license.txt"
-		COMMENT "Staging b2slegacy static library at ${STAGE_DIR}")
-	return()
-endif()
-
-set_target_properties(B2SLegacyPlugin PROPERTIES PREFIX "" SKIP_BUILD_RPATH ON)
-if(B2SLEGACY_PLATFORM STREQUAL "windows-x86")
-	set_target_properties(B2SLegacyPlugin PROPERTIES OUTPUT_NAME "plugin-b2slegacy")
-elseif(WIN32)
-	set_target_properties(B2SLegacyPlugin PROPERTIES OUTPUT_NAME "plugin-b2slegacy64")
-else()
-	set_target_properties(B2SLegacyPlugin PROPERTIES OUTPUT_NAME "plugin-b2slegacy")
-endif()
-if(APPLE)
+if(PLATFORM STREQUAL "macos")
 	set_target_properties(B2SLegacyPlugin PROPERTIES SUFFIX ".dylib")
 	target_link_options(B2SLegacyPlugin PRIVATE "-Wl,-rpath,@loader_path")
-elseif(MINGW)
-	target_link_options(B2SLegacyPlugin PRIVATE -static -static-libgcc -static-libstdc++)
-elseif(MSVC)
-	set_target_properties(B2SLegacyPlugin PROPERTIES
-		MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+elseif(PLATFORM STREQUAL "linux")
+	target_link_options(B2SLegacyPlugin PRIVATE "-Wl,-rpath,$ORIGIN")
+elseif(PLATFORM STREQUAL "windows")
 	set(OPT_COMMON
 		/Ob2
 		/O2
@@ -204,7 +180,6 @@ elseif(MSVC)
 		/w44005
 		/Zc:__cplusplus
 		/std:c++20
-		$<$<STREQUAL:${B2SLEGACY_PLATFORM},windows-x86>:/arch:SSE2>
 	)
 	target_compile_options(B2SLegacyPlugin PRIVATE
 		$<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${OPT_COMMON}>>
@@ -216,27 +191,35 @@ elseif(MSVC)
 		$<$<CONFIG:Release>:/OPT:ICF>
 		$<$<CONFIG:Release>:/LTCG>
 	)
-elseif(UNIX)
-	target_link_options(B2SLegacyPlugin PRIVATE "-Wl,-rpath,$ORIGIN")
 endif()
 
-target_link_libraries(B2SLegacyPlugin PRIVATE "${B2SLEGACY_SDL_LIB}")
+target_link_libraries(B2SLegacyPlugin PRIVATE "${SDL_LIBRARY}")
+target_include_directories(B2SLegacyPlugin PRIVATE
+	"${CMAKE_SOURCE_DIR}/src"
+	"${THIRD_PARTY_INCLUDE}")
+target_compile_definitions(B2SLegacyPlugin PRIVATE B2SLEGACY_PLUGIN_SHA="${B2SLEGACY_PLUGIN_SHA}")
+if(WIN32)
+	enable_language(RC)
+	target_sources(B2SLegacyPlugin PRIVATE src/B2SLegacyPlugin.rc)
+else()
+	target_compile_definitions(B2SLegacyPlugin PRIVATE "__forceinline=__attribute__((always_inline)) inline")
+endif()
 
-set(B2SLEGACY_SDL_LICENSE "${B2SLEGACY_RUNTIME_LIBS_DIR}/SDL3-LICENSE.txt")
-foreach(dependency "${B2SLEGACY_RUNTIME_LIBS_DIR}/${B2SLEGACY_SDL_MODULE}" "${B2SLEGACY_SDL_LICENSE}")
-	if(NOT EXISTS "${dependency}")
-		message(FATAL_ERROR
-			"Required staged dependency is missing: ${dependency}; "
-			"rerun platforms/${B2SLEGACY_PLATFORM}/external.sh")
-	endif()
-endforeach()
-
-add_custom_command(TARGET B2SLegacyPlugin POST_BUILD
+configure_file(src/plugin.cfg.in "${CMAKE_BINARY_DIR}/plugin.cfg" @ONLY)
+if(ANDROID)
+	set(PLUGIN_STAGE_COMMAND copy "$<TARGET_FILE:B2SLegacyPlugin>" "${CMAKE_SOURCE_DIR}/src/vpx-static-plugin.cmake" "${STAGE_DIR}/")
+elseif(B2SLEGACY_MOBILE)
+	set(PLUGIN_STAGE_COMMAND copy_directory "$<TARGET_BUNDLE_DIR:B2SLegacyPlugin>" "${STAGE_DIR}/B2SLegacyPlugin.framework"
+		COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_SOURCE_DIR}/src/vpx-static-plugin.cmake" "${STAGE_DIR}/")
+else()
+	set(PLUGIN_STAGE_COMMAND copy "${CMAKE_BINARY_DIR}/plugin.cfg" "$<TARGET_FILE:B2SLegacyPlugin>" "${SDL_RUNTIME}" "${STAGE_DIR}/")
+endif()
+add_custom_target(b2slegacy ALL
 	COMMAND "${CMAKE_COMMAND}" -E rm -rf "${STAGE_DIR}"
 	COMMAND "${CMAKE_COMMAND}" -E make_directory "${STAGE_DIR}/licenses"
-	COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin.cfg" "${STAGE_DIR}/plugin.cfg"
-	COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:B2SLegacyPlugin>" "${STAGE_DIR}/"
-	COMMAND "${CMAKE_COMMAND}" -E copy "${B2SLEGACY_RUNTIME_LIBS_DIR}/${B2SLEGACY_SDL_MODULE}" "${STAGE_DIR}/"
-	COMMAND "${CMAKE_COMMAND}" -E copy "${B2SLEGACY_SDL_LICENSE}" "${STAGE_DIR}/licenses/"
-	COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${STAGE_DIR}/licenses/license.txt"
-	COMMENT "Staging b2slegacy plugin folder at ${STAGE_DIR}")
+	COMMAND "${CMAKE_COMMAND}" -E ${PLUGIN_STAGE_COMMAND}
+	COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_SOURCE_DIR}/LICENSE" "${STAGE_DIR}/licenses/license.txt"
+	COMMAND "${CMAKE_COMMAND}" -E copy "${RUNTIME_DIR}/SDL3-LICENSE.txt" "${STAGE_DIR}/licenses/"
+	COMMENT "Staging the b2slegacy plugin at ${STAGE_DIR}"
+	VERBATIM)
+add_dependencies(b2slegacy B2SLegacyPlugin)
